@@ -1,0 +1,37 @@
+name: Build PtBrToJpPhonemizer DLL
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout plugin repo
+        uses: actions/checkout@v4
+
+      - name: Checkout OpenUtauMobile (V2 dev)
+        uses: actions/checkout@v4
+        with:
+          repository: vocoder712/OpenUtauMobile
+          ref: dev
+          path: OpenUtauMobile
+
+      - name: Setup .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Build DLL
+        run: |
+          CORE_CSPROJ=$(find "$PWD/OpenUtauMobile" -name "OpenUtau.Core.csproj" | head -n 1)
+          echo "Found OpenUtau.Core.csproj at: $CORE_CSPROJ"
+          dotnet build PtBrToJpPhonemizer.csproj -c Release -o ./out -p:OpenUtauCoreCsproj="$CORE_CSPROJ"
+
+      - name: Upload PtBrToJpPhonemizer.dll
+        uses: actions/upload-artifact@v4
+        with:
+          name: PtBrToJpPhonemizer-dll
+          path: ./out/PtBrToJpPhonemizer.dll
