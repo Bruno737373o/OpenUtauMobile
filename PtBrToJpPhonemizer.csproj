@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>PtBrToJpPhonemizer</AssemblyName>
+    <OpenUtauCoreCsproj Condition="'$(OpenUtauCoreCsproj)' == ''">OpenUtauMobile/OpenUtau.Core/OpenUtau.Core.csproj</OpenUtauCoreCsproj>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="$(OpenUtauCoreCsproj)" />
+  </ItemGroup>
+</Project>
