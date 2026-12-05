@@ -4,10 +4,12 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <AssemblyName>PtBrToJpPhonemizer</AssemblyName>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
     <OpenUtauCoreCsproj Condition="'$(OpenUtauCoreCsproj)' == ''">OpenUtauMobile/OpenUtau.Core/OpenUtau.Core.csproj</OpenUtauCoreCsproj>
   </PropertyGroup>
 
   <ItemGroup>
+    <Compile Include="PtBrToJpPhonemizer.cs" />
     <ProjectReference Include="$(OpenUtauCoreCsproj)" />
   </ItemGroup>
 </Project>
