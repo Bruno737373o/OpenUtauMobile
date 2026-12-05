@@ -21,10 +21,12 @@ namespace OpenUtau.Plugin.Builtin {
         private readonly struct JpUnit {
             public string Romaji { get; }
             public bool IsShortPrefix { get; }
+            public bool IsNasalTail { get; }
 
-            public JpUnit(string romaji, bool isShortPrefix = false) {
+            public JpUnit(string romaji, bool isShortPrefix = false, bool isNasalTail = false) {
                 Romaji = romaji;
                 IsShortPrefix = isShortPrefix;
+                IsNasalTail = isNasalTail;
             }
         }
 
@@ -89,7 +91,7 @@ namespace OpenUtau.Plugin.Builtin {
             int tone = note.tone + (attr0.toneShift ?? GetParentToneShift());
             int? alt = attr0.alternate ?? GetParentAlternate();
 
-            // 1. Extrai dica fonética opcional entre colchetes: ex. "casa[ka za]" ou "[にゃ]"
+            // 1. Extrai dica fonética opcional entre colchetes: ex. "pra[pu ra]" ou "[にゃ]"
             List<JpUnit> jpUnits = ExtractPhoneticHint(rawLyric);
             if (jpUnits.Count == 0) {
                 jpUnits = ConvertPtBrToJapaneseUnits(rawLyric);
@@ -124,8 +126,10 @@ namespace OpenUtau.Plugin.Builtin {
 
         /// <summary>
         /// Distribui as posições dos fonemas ao longo da nota:
-        /// - Prefixos de encontro consonantal (ex: "pu" em "pra") ficam curtos no início (~100 ticks).
-        /// - Ditongos, nasais e codas (ex: "shi"+"n", "na"+"o"+"n") são distribuídos proporcionalmente pela nota.
+        /// - Encontros consonantais (ex: "pu" em "pra", "to" em "tra") ficam bem curtos no início (35–55 ticks)
+        ///   para não soar como sílaba separada.
+        /// - Nasais e codas finais (ex: "mim", "sim", "bem", "bom", "não") sustentam a vogal principal
+        ///   por ~70% da nota e colocam a terminação nasal no trecho final.
         /// </summary>
         private static int[] CalculatePhonemePositions(List<JpUnit> units, int totalDuration) {
             int count = units.Count;
@@ -143,7 +147,8 @@ namespace OpenUtau.Plugin.Builtin {
 
             int cursor = 0;
             if (prefixCount > 0) {
-                int prefixStep = Math.Max(40, Math.Min(100, totalDuration / (count + 2)));
+                // Ataque curto para encontros consonantais (pra, bra, tra, fla...)
+                int prefixStep = Math.Max(30, Math.Min(55, totalDuration / (count + 4)));
                 for (int i = 1; i <= prefixCount; i++) {
                     cursor = i * prefixStep;
                     positions[i] = cursor;
@@ -153,11 +158,28 @@ namespace OpenUtau.Plugin.Builtin {
             int remainingUnits = count - prefixCount;
             if (remainingUnits > 1) {
                 int remainingDuration = Math.Max(40, totalDuration - cursor);
-                for (int j = 1; j < remainingUnits; j++) {
-                    int idx = prefixCount + j;
-                    int offset = (int)Math.Round(j * (double)remainingDuration / remainingUnits);
-                    int pos = cursor + offset;
-                    positions[idx] = Math.Min(pos, Math.Max(positions[idx - 1] + 20, totalDuration - 30));
+
+                // Se termina com coda nasal (mim, sim, bem, não, bom, um...),
+                // deixa a vogal principal soar por mais tempo (~70% do restante) antes de fechar no "n".
+                bool endsWithNasal = units[count - 1].IsNasalTail;
+
+                if (endsWithNasal) {
+                    int tailSpan = Math.Min((int)(remainingDuration * 0.35), 220 * (remainingUnits - 1));
+                    int tailStart = cursor + Math.Max(30, remainingDuration - tailSpan);
+                    int tailCount = remainingUnits - 1;
+
+                    for (int j = 1; j < remainingUnits; j++) {
+                        int idx = prefixCount + j;
+                        int pos = tailStart + (int)Math.Round((j - 1) * (double)tailSpan / tailCount);
+                        positions[idx] = Math.Min(pos, Math.Max(positions[idx - 1] + 20, totalDuration - 30));
+                    }
+                } else {
+                    for (int j = 1; j < remainingUnits; j++) {
+                        int idx = prefixCount + j;
+                        int offset = (int)Math.Round(j * (double)remainingDuration / remainingUnits);
+                        int pos = cursor + offset;
+                        positions[idx] = Math.Min(pos, Math.Max(positions[idx - 1] + 20, totalDuration - 30));
+                    }
                 }
             }
 
@@ -165,7 +187,7 @@ namespace OpenUtau.Plugin.Builtin {
         }
 
         /// <summary>
-        /// Extrai fonemas explícitos se o usuário escrever algo como palavra[ka za] ou [にゃ].
+        /// Extrai fonemas explícitos se o usuário escrever algo como pra[pu ra] ou [にゃ].
         /// </summary>
         private static List<JpUnit> ExtractPhoneticHint(string lyric) {
             var match = Regex.Match(lyric, @"\[([^\]]+)\]");
@@ -174,7 +196,7 @@ namespace OpenUtau.Plugin.Builtin {
             }
             return match.Groups[1].Value
                 .Split(new[] { ' ', ',' }, StringSplitOptions.RemoveEmptyEntries)
-                .Select(s => new JpUnit(s.Trim(), false))
+                .Select(s => new JpUnit(s.Trim()))
                 .ToList();
         }
 
@@ -198,12 +220,9 @@ namespace OpenUtau.Plugin.Builtin {
                 if (Vowels.Contains(c)) {
                     units.Add(new JpUnit(c.ToString()));
                     if (i + 1 < text.Length && text[i + 1] == '~') {
+                        bool isFinal = (i + 2 >= text.Length);
                         i += 2;
-                        if (i < text.Length && Vowels.Contains(text[i])) {
-                            units.Add(new JpUnit(text[i].ToString()));
-                            i++;
-                        }
-                        units.Add(new JpUnit("n"));
+                        AppendNasalTail(units, c, text, ref i, isFinal);
                         continue;
                     }
                     i++;
@@ -223,27 +242,58 @@ namespace OpenUtau.Plugin.Builtin {
                 if (i < text.Length && Vowels.Contains(text[i])) {
                     char v = text[i];
                     bool isNasal = (i + 1 < text.Length && text[i + 1] == '~');
+                    bool isFinal = isNasal && (i + 2 >= text.Length);
                     i += isNasal ? 2 : 1;
 
                     string syllable = MapOnsetVowelToJapanese(onset, v);
                     units.Add(new JpUnit(syllable));
 
                     if (isNasal) {
-                        if (i < text.Length && Vowels.Contains(text[i])) {
-                            units.Add(new JpUnit(text[i].ToString()));
-                            i++;
-                        }
-                        units.Add(new JpUnit("n"));
+                        AppendNasalTail(units, v, text, ref i, isFinal);
                     }
                 } else {
+                    // Encontro consonantal (ex: "pra", "bra", "tra", "dra", "fla", "cla")
                     bool isClusterPrefix = i < text.Length && text[i] != '~';
-                    foreach (var codaUnit in MapCodaConsonantToJapanese(onset)) {
+                    char nextChar = isClusterPrefix ? text[i] : '\0';
+                    foreach (var codaUnit in MapCodaOrClusterConsonant(onset, isClusterPrefix, nextChar)) {
                         units.Add(new JpUnit(codaUnit, isShortPrefix: isClusterPrefix));
                     }
                 }
             }
 
             return units;
+        }
+
+        /// <summary>
+        /// Adiciona a terminação nasal adequada para PT-BR:
+        /// - "ão" -> glide "u" + "n" (soando mais próximo de "ãu")
+        /// - "ãe" / "õe" -> "i" + "n"
+        /// - "-em" final ("bem", "tem", "sem", "vem") -> "i" + "n" ("ei" nasalizado)
+        /// - "-im", "-om", "-um", "-am" ("mim", "sim", "bom", "um") -> "n"
+        /// </summary>
+        private static void AppendNasalTail(List<JpUnit> units, char baseVowel, string text, ref int i, bool isFinal) {
+            if (i < text.Length && Vowels.Contains(text[i])) {
+                char nextV = text[i];
+                i++;
+                if (baseVowel == 'a' && nextV == 'o') {
+                    // "ão" -> "u" + "n"
+                    units.Add(new JpUnit("u", isNasalTail: true));
+                } else if ((baseVowel == 'a' || baseVowel == 'o') && nextV == 'e') {
+                    // "ãe" / "õe" -> "i" + "n"
+                    units.Add(new JpUnit("i", isNasalTail: true));
+                } else {
+                    units.Add(new JpUnit(nextV.ToString(), isNasalTail: true));
+                }
+                units.Add(new JpUnit("n", isNasalTail: true));
+                return;
+            }
+
+            if (isFinal && baseVowel == 'e') {
+                // "bem", "tem", "sem", "vem", "quem" -> "e" + "i" + "n"
+                units.Add(new JpUnit("i", isNasalTail: true));
+            }
+
+            units.Add(new JpUnit("n", isNasalTail: true));
         }
 
         /// <summary>
@@ -382,10 +432,10 @@ namespace OpenUtau.Plugin.Builtin {
             }
         }
 
-        private static IEnumerable<string> MapCodaConsonantToJapanese(string coda) {
-            switch (coda) {
+        private static IEnumerable<string> MapCodaOrClusterConsonant(string consonant, bool isClusterPrefix, char nextChar) {
+            switch (consonant) {
                 case "l":
-                    yield return "u";
+                    yield return isClusterPrefix ? "ru" : "u";
                     break;
                 case "m":
                 case "n":
@@ -406,20 +456,26 @@ namespace OpenUtau.Plugin.Builtin {
                     yield return "chi";
                     break;
                 case "t":
+                    yield return "to";
+                    break;
                 case "d":
-                    yield return coda == "t" ? "to" : "do";
+                    yield return "do";
+                    break;
+                case "f":
+                    yield return "fu";
+                    break;
+                case "c":
+                    yield return "ku";
                     break;
                 case "p":
                 case "b":
                 case "k":
-                case "c":
                 case "g":
-                case "f":
                 case "v":
-                    yield return coda + "u";
+                    yield return consonant + "u";
                     break;
                 default:
-                    yield return coda;
+                    yield return consonant;
                     break;
             }
         }
