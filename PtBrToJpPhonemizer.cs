@@ -18,6 +18,16 @@ namespace OpenUtau.Plugin.Builtin {
 
         private static readonly HashSet<char> Vowels = new HashSet<char> { 'a', 'e', 'i', 'o', 'u' };
 
+        private readonly struct JpUnit {
+            public string Romaji { get; }
+            public bool IsShortPrefix { get; }
+
+            public JpUnit(string romaji, bool isShortPrefix = false) {
+                Romaji = romaji;
+                IsShortPrefix = isShortPrefix;
+            }
+        }
+
         // Tabela de conversão Romaji -> Hiragana padrão UTAU
         private static readonly Dictionary<string, string> RomajiToHiragana = new Dictionary<string, string> {
             { "a", "あ" }, { "i", "い" }, { "u", "う" }, { "e", "え" }, { "o", "お" },
@@ -80,7 +90,7 @@ namespace OpenUtau.Plugin.Builtin {
             int? alt = attr0.alternate ?? GetParentAlternate();
 
             // 1. Extrai dica fonética opcional entre colchetes: ex. "casa[ka za]" ou "[にゃ]"
-            List<string> jpUnits = ExtractPhoneticHint(rawLyric);
+            List<JpUnit> jpUnits = ExtractPhoneticHint(rawLyric);
             if (jpUnits.Count == 0) {
                 jpUnits = ConvertPtBrToJapaneseUnits(rawLyric);
             }
@@ -91,27 +101,19 @@ namespace OpenUtau.Plugin.Builtin {
 
             // Descobre a vogal anterior para conexões VCV
             string prevVowel = GetTrailingVowel(prevNeighbour);
-            int totalDuration = notes.Sum(n => n.duration);
-            var resultPhonemes = new List<Phoneme>();
+            int totalDuration = Math.Max(60, notes.Sum(n => n.duration));
+            int[] positions = CalculatePhonemePositions(jpUnits, totalDuration);
 
-            // Distribui múltiplos fonemas dentro da duração da nota
-            // (ex.: sílabas com encontro consonantal "pra" -> ["pu", "ra"] ou ditongo nasal "ão" -> ["a", "u", "n"])
-            int count = jpUnits.Count;
-            int prefixStep = count > 1 ? Math.Max(15, Math.Min(60, totalDuration / (count + 1))) : 0;
+            var resultPhonemes = new List<Phoneme>(jpUnits.Count);
 
-            for (int i = 0; i < count; i++) {
-                string unit = jpUnits[i];
-                int pos = (i == 0) ? 0 : i * prefixStep;
-                if (i == count - 1 && count > 1) {
-                    pos = Math.Min(pos, Math.Max(0, totalDuration - 30));
-                }
-
-                string leadingVowel = (i == 0) ? prevVowel : GetVowelOfUnit(jpUnits[i - 1]);
+            for (int i = 0; i < jpUnits.Count; i++) {
+                string unit = jpUnits[i].Romaji;
+                string leadingVowel = (i == 0) ? prevVowel : GetVowelOfUnit(jpUnits[i - 1].Romaji);
                 string resolvedAlias = ResolveJapaneseAlias(unit, leadingVowel, tone, color, alt);
 
                 resultPhonemes.Add(new Phoneme {
                     phoneme = resolvedAlias,
-                    position = pos,
+                    position = positions[i],
                 });
             }
 
@@ -121,31 +123,72 @@ namespace OpenUtau.Plugin.Builtin {
         }
 
         /// <summary>
+        /// Distribui as posições dos fonemas ao longo da nota:
+        /// - Prefixos de encontro consonantal (ex: "pu" em "pra") ficam curtos no início (~100 ticks).
+        /// - Ditongos, nasais e codas (ex: "shi"+"n", "na"+"o"+"n") são distribuídos proporcionalmente pela nota.
+        /// </summary>
+        private static int[] CalculatePhonemePositions(List<JpUnit> units, int totalDuration) {
+            int count = units.Count;
+            int[] positions = new int[count];
+            positions[0] = 0;
+
+            if (count <= 1) {
+                return positions;
+            }
+
+            int prefixCount = 0;
+            while (prefixCount < count - 1 && units[prefixCount].IsShortPrefix) {
+                prefixCount++;
+            }
+
+            int cursor = 0;
+            if (prefixCount > 0) {
+                int prefixStep = Math.Max(40, Math.Min(100, totalDuration / (count + 2)));
+                for (int i = 1; i <= prefixCount; i++) {
+                    cursor = i * prefixStep;
+                    positions[i] = cursor;
+                }
+            }
+
+            int remainingUnits = count - prefixCount;
+            if (remainingUnits > 1) {
+                int remainingDuration = Math.Max(40, totalDuration - cursor);
+                for (int j = 1; j < remainingUnits; j++) {
+                    int idx = prefixCount + j;
+                    int offset = (int)Math.Round(j * (double)remainingDuration / remainingUnits);
+                    int pos = cursor + offset;
+                    positions[idx] = Math.Min(pos, Math.Max(positions[idx - 1] + 20, totalDuration - 30));
+                }
+            }
+
+            return positions;
+        }
+
+        /// <summary>
         /// Extrai fonemas explícitos se o usuário escrever algo como palavra[ka za] ou [にゃ].
         /// </summary>
-        private static List<string> ExtractPhoneticHint(string lyric) {
+        private static List<JpUnit> ExtractPhoneticHint(string lyric) {
             var match = Regex.Match(lyric, @"\[([^\]]+)\]");
             if (!match.Success) {
-                return new List<string>();
+                return new List<JpUnit>();
             }
             return match.Groups[1].Value
                 .Split(new[] { ' ', ',' }, StringSplitOptions.RemoveEmptyEntries)
-                .Select(s => s.Trim())
+                .Select(s => new JpUnit(s.Trim(), false))
                 .ToList();
         }
 
         /// <summary>
         /// Converte uma sílaba ou palavra em PT-BR para uma sequência de unidades japonesas (Romaji).
         /// </summary>
-        private static List<string> ConvertPtBrToJapaneseUnits(string ptBrText) {
+        private static List<JpUnit> ConvertPtBrToJapaneseUnits(string ptBrText) {
             string text = NormalizePtBr(ptBrText);
-            var units = new List<string>();
+            var units = new List<JpUnit>();
             int i = 0;
 
             while (i < text.Length) {
                 char c = text[i];
 
-                // Vogais nasais marcadas por '~' (ex: a~, o~) geradas na normalização
                 if (c == '~') {
                     i++;
                     continue;
@@ -153,10 +196,14 @@ namespace OpenUtau.Plugin.Builtin {
 
                 // 1. Vogais isoladas ou início de sílaba vocálica
                 if (Vowels.Contains(c)) {
-                    units.Add(c.ToString());
+                    units.Add(new JpUnit(c.ToString()));
                     if (i + 1 < text.Length && text[i + 1] == '~') {
-                        units.Add("n");
                         i += 2;
+                        if (i < text.Length && Vowels.Contains(text[i])) {
+                            units.Add(new JpUnit(text[i].ToString()));
+                            i++;
+                        }
+                        units.Add(new JpUnit("n"));
                         continue;
                     }
                     i++;
@@ -178,16 +225,21 @@ namespace OpenUtau.Plugin.Builtin {
                     bool isNasal = (i + 1 < text.Length && text[i + 1] == '~');
                     i += isNasal ? 2 : 1;
 
-                    // Ajustes fonéticos PT-BR -> JP
                     string syllable = MapOnsetVowelToJapanese(onset, v);
-                    units.Add(syllable);
+                    units.Add(new JpUnit(syllable));
 
                     if (isNasal) {
-                        units.Add("n");
+                        if (i < text.Length && Vowels.Contains(text[i])) {
+                            units.Add(new JpUnit(text[i].ToString()));
+                            i++;
+                        }
+                        units.Add(new JpUnit("n"));
                     }
                 } else {
-                    // Consoante em coda (fim de sílaba/palavra)
-                    units.AddRange(MapCodaConsonantToJapanese(onset));
+                    bool isClusterPrefix = i < text.Length && text[i] != '~';
+                    foreach (var codaUnit in MapCodaConsonantToJapanese(onset)) {
+                        units.Add(new JpUnit(codaUnit, isShortPrefix: isClusterPrefix));
+                    }
                 }
             }
 
@@ -220,13 +272,11 @@ namespace OpenUtau.Plugin.Builtin {
             }
 
             string cleaned = sb.ToString();
-            // Transforma V + (m|n) em coda em V~ (ex: "cam-po" -> "ca~po", "sim" -> "si~")
             cleaned = Regex.Replace(cleaned, @"([aeiou])([mn])(?![aeiouh~])", "$1~");
             return cleaned;
         }
 
         private static string ParseOnset(string text, ref int i) {
-            // Dígrafos de 2 letras
             if (i + 1 < text.Length) {
                 string two = text.Substring(i, 2);
                 if (two == "ch" || two == "nh" || two == "lh" || two == "rr" || two == "ss" || two == "sc" || two == "qu" || two == "gu") {
@@ -310,13 +360,11 @@ namespace OpenUtau.Plugin.Builtin {
                     return vowel == 'i' ? "ji" : "z" + v;
 
                 case "t":
-                    // Palatalização típica do PT-BR: "ti" -> "chi"
                     if (vowel == 'i') return "chi";
                     if (vowel == 'u') return "tsu";
                     return "t" + v;
 
                 case "d":
-                    // Palatalização típica do PT-BR: "di" -> "ji"
                     if (vowel == 'i') return "ji";
                     return "d" + v;
 
@@ -324,7 +372,6 @@ namespace OpenUtau.Plugin.Builtin {
                     return vowel == 'u' ? "fu" : "f" + v;
 
                 case "l":
-                    // Japonês não possui /l/, mapeado para 'r'
                     return "r" + v;
 
                 case "v":
@@ -338,7 +385,6 @@ namespace OpenUtau.Plugin.Builtin {
         private static IEnumerable<string> MapCodaConsonantToJapanese(string coda) {
             switch (coda) {
                 case "l":
-                    // L em coda no PT-BR vocaliza para "u" (ex: "sol" -> "so u", "brasil" -> "bra zi u")
                     yield return "u";
                     break;
                 case "m":
@@ -392,17 +438,14 @@ namespace OpenUtau.Plugin.Builtin {
 
             var candidates = new List<string>();
 
-            // 1. Prioridade VCV (ex: "a か", "- か", "a ka", "- ka")
             if (!string.IsNullOrEmpty(prevVowel)) {
                 candidates.Add($"{prevVowel} {hiragana}");
                 candidates.Add($"{prevVowel} {romajiUnit}");
             }
 
-            // 2. Prioridade CV (ex: "か", "ka")
             candidates.Add(hiragana);
             candidates.Add(romajiUnit);
 
-            // 3. Fallback para 'v' -> 'b' em bancos japoneses que não têm ヴ
             if (romajiUnit.StartsWith("v")) {
                 string bVariant = "b" + romajiUnit.Substring(1);
                 if (RomajiToHiragana.TryGetValue(bVariant, out var bHira)) {
