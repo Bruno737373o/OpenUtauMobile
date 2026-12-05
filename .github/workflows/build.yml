@@ -1,4 +1,4 @@
-name: Build PtBrToJpPhonemizer DLL
+name: Build PtBrBrapaToJaPhonemizer DLL
 
 on:
   workflow_dispatch:
@@ -28,10 +28,10 @@ jobs:
         run: |
           CORE_CSPROJ=$(find "$PWD/OpenUtauMobile" -name "OpenUtau.Core.csproj" | head -n 1)
           echo "Found OpenUtau.Core.csproj at: $CORE_CSPROJ"
-          dotnet build PtBrToJpPhonemizer.csproj -c Release -o ./out -p:OpenUtauCoreCsproj="$CORE_CSPROJ"
+          dotnet build PtBrBrapaToJaPhonemizer.csproj -c Release -o ./out -p:OpenUtauCoreCsproj="$CORE_CSPROJ"
 
-      - name: Upload PtBrToJpPhonemizer.dll
+      - name: Upload PtBrBrapaToJaPhonemizer.dll
         uses: actions/upload-artifact@v4
         with:
-          name: PtBrToJpPhonemizer-dll
-          path: ./out/PtBrToJpPhonemizer.dll
+          name: PtBrBrapaToJaPhonemizer-dll
+          path: ./out/PtBrBrapaToJaPhonemizer.dll
